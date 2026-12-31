@@ -5,14 +5,14 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:l40:1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
-#SBATCH --time=2-00:00:00
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=1-12:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --dependency=singleton
 #
-# Step 3: full 500-view dataset. DO NOT SUBMIT until the trial has been reviewed.
-# --time, --mem and --cpus-per-task are PLACEHOLDERS to be set from the trial.
+# Step 3: full 500-view dataset.
+# Limits come from trial 4605601: about 22 h expected (stage 5 alone about 11 h), 5.6 GB RAM, under 1 CPU core.
 # Resubmitting resumes: finished stages are skipped. "singleton" stops two copies running at once.
 #   sbatch slurm/3_full.sbatch       (with OPENAI_API_KEY exported)
 

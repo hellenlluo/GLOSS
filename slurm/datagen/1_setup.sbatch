@@ -12,7 +12,7 @@
 #
 # Step 1: build the conda envs (compiles Kaolin) and download the example meshes.
 # Safe to resubmit: existing envs and downloads are reused.
-#   sbatch slurm/1_setup.sbatch
+#   sbatch slurm/datagen/1_setup.sbatch
 
 set -euo pipefail
 fail() { echo "ERROR: $*" >&2; exit 1; }

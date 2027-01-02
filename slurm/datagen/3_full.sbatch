@@ -1,17 +1,20 @@
 #!/bin/bash
-#SBATCH --job-name=gloss-trial
+#SBATCH --job-name=gloss-full
 #SBATCH --partition=all
 #SBATCH --account=seas
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:l40:1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
-#SBATCH --time=04:00:00
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=1-12:00:00
 #SBATCH --output=logs/%x-%j.out
+#SBATCH --dependency=singleton
 #
-# Step 2: 10 views through all 8 stages, in its own folder (data/interactive/trial/cabbage).
-#   sbatch slurm/2_trial.sbatch      (with OPENAI_API_KEY exported)
+# Step 3: full 500-view dataset.
+# Limits come from trial 4605601: about 22 h expected (stage 5 alone about 11 h), 5.6 GB RAM, under 1 CPU core.
+# Resubmitting resumes: finished stages are skipped. "singleton" stops two copies running at once.
+#   sbatch slurm/datagen/3_full.sbatch       (with OPENAI_API_KEY exported)
 
 set -euo pipefail
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -72,22 +75,49 @@ case "${code}" in
     *)   echo "WARNING: could not confirm ${MODEL} (HTTP ${code}); continuing" >&2 ;;
 esac
 
-# Sample GPU memory every 15 s so the peak can be reported.
-SMI_LOG="logs/gloss-trial-${SLURM_JOB_ID}.gpumem"
-nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -l 15 > "${SMI_LOG}" &
-SMI_PID=$!
+OUT=data/interactive/generated/cabbage
+MV="${OUT}/multi_view/cam0.25-fov0.4-0.8"
+WDS="${MV}-wds"
 
-rc=0
-EXPR_TAG=trial bash scripts/generate_data.sh data/interactive/meshes/cabbage --condition_mode debug --num_prompts 10 --vlm_model gpt-6.1-terra --text_model gpt-6.1-terra || rc=$?
+# Stage 8 treats a view as finished once its camera files exist, but writes them before rendering.
+# After an interruption it would therefore pack a half-rendered view. Move such views aside
+# (nothing is deleted) so that they are rendered again.
+set_aside_partial_views() {
+    local dc view pngs packed t why
+    for dc in "${MV}"/view*/datacache; do
+        [[ -d "${dc}" ]] || continue
+        view="$(basename "$(dirname "${dc}")")"; why=
+        if [[ ! -f "${dc}/extrinsics.pt" || ! -f "${dc}/intrinsics.pt" \
+           || ! -f "${dc}/archive/extrinsics.pt" || ! -f "${dc}/archive/intrinsics.pt" ]]; then
+            why="rendering was interrupted"
+        else
+            # PNGs are deleted after packing. Fewer PNGs than packed files means the shards are
+            # complete and only the deletion was cut short; repacking would shrink the shards.
+            pngs="$(find "${dc}" -maxdepth 1 -name '*.png' | wc -l)"
+            (( pngs > 0 )) || continue
+            packed=0
+            for t in "${WDS}/${view}"-*.tar; do
+                [[ -f "${t}" ]] || continue
+                packed=$(( packed + $(tar -tf "${t}" 2>/dev/null | wc -l || true) ))
+            done
+            (( pngs < packed )) || continue
+            mkdir -p "${MV}/_set_aside/${view}.${SLURM_JOB_ID}"
+            find "${dc}" -maxdepth 1 -name '*.png' -exec mv -t "${MV}/_set_aside/${view}.${SLURM_JOB_ID}" {} +
+            echo "resume: ${view} was already packed; moved its leftover PNGs aside"
+            continue
+        fi
+        mkdir -p "${MV}/_set_aside"
+        mv "${MV}/${view}" "${MV}/_set_aside/${view}.${SLURM_JOB_ID}"
+        echo "resume: ${view} will be rendered again (${why})"
+    done
+}
+[[ -f "${MV}/DONE" ]] || set_aside_partial_views
 
-OUT=data/interactive/trial/cabbage
-WDS="${OUT}/multi_view/cam0.25-fov0.4-0.8-wds"
-echo "===== trial summary (exit code ${rc}) ====="
-echo "runtime: $(( SECONDS / 60 )) min"
-echo "peak GPU memory: $(sort -n "${SMI_LOG}" | tail -1) MiB"
-echo "stage finish times:"
-find "${OUT}" -maxdepth 4 -name DONE -printf '  %TH:%TM  %P\n' 2>/dev/null | sort || true
-shards="$(find "${WDS}" -maxdepth 1 -name '*.tar' 2>/dev/null | wc -l)" || true
-echo "shards: ${shards}, $(du -sh "${WDS}" 2>/dev/null | cut -f1)"
-(( rc == 0 )) || fail "pipeline failed; the message above names the stage log to read"
-(( shards > 0 )) || fail "pipeline finished but wrote no .tar shards"
+bash scripts/generate_data.sh data/interactive/meshes/cabbage --vlm_model gpt-6.1-terra --text_model gpt-6.1-terra
+
+shards="$(find "${WDS}" -maxdepth 1 -name '*.tar' | wc -l)"
+(( shards > 0 )) || fail "pipeline finished but ${WDS} has no .tar shards"
+views="$(find "${WDS}" -maxdepth 1 -name '*.tar' -printf '%f\n' | sed 's/-[0-9]*\.tar$//' | sort -u | wc -l)"
+echo "===== full run complete ====="
+echo "runtime of this job: $(( SECONDS / 60 )) min"
+echo "shards: ${shards} covering ${views} views, total size $(du -sh "${WDS}" | cut -f1)"
